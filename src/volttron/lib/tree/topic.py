@@ -140,29 +140,40 @@ class TopicTree(Tree):
                 break
         return nids
 
-    def resolve_query(self, topic_pattern: str = '', regex: str = None, exact_matches: Iterable = None,
+    def _rooted(self, topic) -> str:
+        """``topic`` as a node identifier: beneath the root, whether or not it already names the root."""
+        topic = str(topic).strip('/')
+        return topic if topic == self.root or topic.startswith(f'{self.root}/') else f'{self.root}/{topic}'
+
+    def resolve_query(self, topic_pattern: str | Iterable[str] = '', regex: str = None, exact_matches: Iterable = None,
                       return_leaves=False) -> Iterable:
-        def clipping(topic_pattern):
-            nids = self._pattern_nids(topic_pattern)
-            return [leaf.identifier for nid in nids for leaf in self.leaves(nid)] if return_leaves else nids
+        """The nodes a query selects (their leaves with ``return_leaves``), filtered by ``regex`` when one is given.
 
-        if not topic_pattern:
-            # If None or empty string, default to "self.root"
-            topic_pattern = self.root
-        elif not topic_pattern.startswith(self.root):
-            topic_pattern = '/'.join([self.root, topic_pattern])
-
+        ``topic_pattern`` is a topic in which ``-`` stands for any one segment; with neither a pattern nor
+        ``exact_matches`` it is the root. ``exact_matches`` are topics of nodes: alone they select those nodes, beside
+        a pattern they keep only the pattern's matches among them. ``topic_pattern`` may also be several topics (a
+        list, tuple or set), which are then exact matches; an empty collection selects nothing. Topics may leave out
+        the root."""
+        if isinstance(topic_pattern, (list, tuple, set, frozenset)):
+            exact_matches = [*(exact_matches or ()), *topic_pattern]
+            if not exact_matches:
+                return iter(())                     # no topics named: nothing, not the whole tree
+            topic_pattern = None
+        exact = list(dict.fromkeys(self._rooted(t) for t in exact_matches)) if exact_matches else []
         regex = re.compile(regex) if regex else None
-        topic_nids = clipping(topic_pattern) if topic_pattern else []
-        if topic_nids and exact_matches:
-            nodes = (self.get_node(n) for n in topic_nids if n in exact_matches and (not regex or regex.search(n)))
-        elif topic_nids and not exact_matches:
-            nodes = (self.get_node(n)  for n in topic_nids if not regex or regex.search(n))
-        elif not topic_nids and exact_matches:
-            nodes = (self.get_node(n) for n in exact_matches if (not regex or regex.search(n)) and self.contains(n))
-        else:
-            nodes = self.filter_nodes(lambda n: regex.search(n.identifier)) if regex else []
-        return nodes
+
+        def leaves_of(nids):
+            return list(dict.fromkeys(leaf.identifier for nid in nids for leaf in self.leaves(nid))) if return_leaves else nids
+
+        if exact and not topic_pattern:
+            nids = leaves_of([nid for nid in exact if self.contains(nid)])
+            return (self.get_node(n) for n in nids if not regex or regex.search(n))
+        topic_nids = leaves_of(self._pattern_nids(self._rooted(topic_pattern) if topic_pattern else self.root))
+        if exact:
+            return (self.get_node(n) for n in topic_nids if n in exact and (not regex or regex.search(n)))
+        if topic_nids:
+            return (self.get_node(n) for n in topic_nids if not regex or regex.search(n))
+        return self.filter_nodes(lambda n: regex.search(n.identifier)) if regex else []
 
     def prune(self, topic_pattern: str = None, regex: str = None, exact_matches: Iterable = None, *args, **kwargs):
         if topic_pattern:
