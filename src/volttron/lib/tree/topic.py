@@ -121,23 +121,30 @@ class TopicTree(Tree):
                 ret_dict[k] = normpath('/'.join([prefix, s.pop()]))
         return ret_dict
 
+    WILDCARD = '-'
+
+    def _pattern_nids(self, topic_pattern: str) -> list[str]:
+        """The identifiers of the nodes ``topic_pattern`` names, resolved segment by segment from its first segment:
+        a ``-`` segment stands for any one child, any other segment for the child of that name. A branch without the
+        next segment is dropped, so only complete matches remain."""
+        segments = [segment for segment in topic_pattern.strip('/').split('/') if segment]
+        if not segments or not self.contains(segments[0]):
+            return []
+        nids = [segments[0]]
+        for segment in segments[1:]:
+            if segment == self.WILDCARD:
+                nids = [child.identifier for nid in nids for child in self.children(nid)]
+            else:
+                nids = [f'{nid}/{segment}' for nid in nids if self.contains(f'{nid}/{segment}')]
+            if not nids:
+                break
+        return nids
+
     def resolve_query(self, topic_pattern: str = '', regex: str = None, exact_matches: Iterable = None,
                       return_leaves=False) -> Iterable:
-        def clipping(topic_parts, nids=None):
-            nids = nids if nids else []
-            if topic_parts:
-                part = topic_parts.pop(0)
-                if part:
-                    if not nids:
-                        return clipping(topic_parts, [part]) if self.get_node(part) else nids
-                    else:
-                        joined_nids = [self.get_node('/'.join([c.identifier, part])).identifier
-                                       for n in nids for c in self.children(n)]
-                        return clipping(topic_parts, joined_nids)
-                else:
-                    return nids
-            else:
-                return [l.identifier for n in nids for l in self.leaves(n)] if return_leaves else nids
+        def clipping(topic_pattern):
+            nids = self._pattern_nids(topic_pattern)
+            return [leaf.identifier for nid in nids for leaf in self.leaves(nid)] if return_leaves else nids
 
         if not topic_pattern:
             # If None or empty string, default to "self.root"
@@ -146,7 +153,7 @@ class TopicTree(Tree):
             topic_pattern = '/'.join([self.root, topic_pattern])
 
         regex = re.compile(regex) if regex else None
-        topic_nids = clipping([part.strip('/') for part in topic_pattern.split('/-') if part != '']) if topic_pattern else []
+        topic_nids = clipping(topic_pattern) if topic_pattern else []
         if topic_nids and exact_matches:
             nodes = (self.get_node(n) for n in topic_nids if n in exact_matches and (not regex or regex.search(n)))
         elif topic_nids and not exact_matches:
