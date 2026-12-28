@@ -327,3 +327,80 @@ def test_from_store():
 def test_points(nid, expected):
     t = DeviceTree(topic_list=TOPIC_LIST, assume_full_topics=True)
     assert [n.identifier for n in t.points(nid)] == expected
+
+
+# ---- resolve_query: topic patterns with '-' wildcards (issue #17) ---------------------------------------------------
+@pytest.fixture
+def mixed_tree():
+    """Devices with different points, a name starting with '-', and devices at different depths."""
+    return TopicTree(topic_list=['Campus/B1/Fake1/Temp', 'Campus/B1/Fake1/Humid', 'Campus/B2/Meter/Watts',
+                                 'Campus/B2/Fake1/Temp', 'Campus/B3/-Aux/Temp'], root_name='devices')
+
+
+def _resolved(tree, pattern, **kwargs):
+    return sorted(n.identifier for n in tree.resolve_query(pattern, **kwargs))
+
+
+@pytest.mark.parametrize('pattern, expected', [
+    ('Campus/-/Fake1/Temp', ['devices/Campus/B1/Fake1/Temp', 'devices/Campus/B2/Fake1/Temp']),   # B3 has no Fake1
+    ('Campus/-/Meter/Watts', ['devices/Campus/B2/Meter/Watts']),                               # only B2 has a Meter
+    ('Campus/-/-/Temp', ['devices/Campus/B1/Fake1/Temp', 'devices/Campus/B2/Fake1/Temp', 'devices/Campus/B3/-Aux/Temp']),
+    ('Campus/B3/-Aux/Temp', ['devices/Campus/B3/-Aux/Temp']),                                  # '-Aux' is a name
+    ('Campus/B1/-', ['devices/Campus/B1/Fake1']),                                              # the children
+    ('Campus/-/Nope', []),
+    ('devices/Campus/-/Meter/Watts', ['devices/Campus/B2/Meter/Watts']),                       # with the root
+])
+def test_resolve_query_wildcards_match_only_complete_paths(mixed_tree, pattern, expected):
+    assert _resolved(mixed_tree, pattern) == expected
+
+
+def test_resolve_query_without_wildcards_is_unchanged(mixed_tree):
+    assert _resolved(mixed_tree, 'Campus/B1/Fake1') == ['devices/Campus/B1/Fake1']
+    assert _resolved(mixed_tree, 'Campus/B1/Fake1', return_leaves=True) == ['devices/Campus/B1/Fake1/Humid',
+                                                                             'devices/Campus/B1/Fake1/Temp']
+    assert _resolved(mixed_tree, 'Campus/B9') == []
+    assert len(_resolved(mixed_tree, '', return_leaves=True)) == 5
+
+
+def test_resolve_query_wildcards_with_leaves_exact_matches_and_regex(mixed_tree):
+    assert _resolved(mixed_tree, 'Campus/-/Fake1', return_leaves=True) == [
+        'devices/Campus/B1/Fake1/Humid', 'devices/Campus/B1/Fake1/Temp', 'devices/Campus/B2/Fake1/Temp']
+    assert _resolved(mixed_tree, 'Campus/-/Fake1/Temp', exact_matches={'devices/Campus/B2/Fake1/Temp'}) == [
+        'devices/Campus/B2/Fake1/Temp']
+    assert _resolved(mixed_tree, 'Campus/-/-/Temp', regex='B[13]') == ['devices/Campus/B1/Fake1/Temp',
+                                                                        'devices/Campus/B3/-Aux/Temp']
+
+
+# ---- resolve_query: several topics, and exact matches without a pattern ----------------------------------------
+@pytest.mark.parametrize('topics', [['Campus/B1/Fake1/Temp', 'devices/Campus/B2/Meter/Watts'],
+                                    ('Campus/B1/Fake1/Temp', 'devices/Campus/B2/Meter/Watts'),
+                                    {'Campus/B1/Fake1/Temp', 'devices/Campus/B2/Meter/Watts'},
+                                    frozenset({'Campus/B1/Fake1/Temp', 'devices/Campus/B2/Meter/Watts'})])
+def test_resolve_query_takes_several_topics_with_or_without_the_root(mixed_tree, topics):
+    assert _resolved(mixed_tree, topics) == ['devices/Campus/B1/Fake1/Temp', 'devices/Campus/B2/Meter/Watts']
+
+
+def test_resolve_query_with_several_topics_returns_the_named_nodes_or_their_leaves(mixed_tree):
+    named = ['Campus/B1/Fake1', 'Campus/B2/Meter/Watts', 'Campus/B9/Nope']           # a device, a point, unknown
+    assert _resolved(mixed_tree, named) == ['devices/Campus/B1/Fake1', 'devices/Campus/B2/Meter/Watts']
+    assert _resolved(mixed_tree, named, return_leaves=True) == ['devices/Campus/B1/Fake1/Humid',
+                                                               'devices/Campus/B1/Fake1/Temp',
+                                                               'devices/Campus/B2/Meter/Watts']
+    assert _resolved(mixed_tree, named, regex='Watts') == ['devices/Campus/B2/Meter/Watts']
+
+
+def test_resolve_query_with_an_empty_collection_selects_nothing(mixed_tree):
+    assert _resolved(mixed_tree, []) == [] and _resolved(mixed_tree, set(), return_leaves=True) == []
+
+
+def test_resolve_query_exact_matches_without_a_pattern_are_not_limited_to_the_root(mixed_tree):
+    """Exact matches alone select the named nodes: before, the missing pattern became the root and only the root
+    itself (or, with return_leaves, the whole tree's leaves) could match them."""
+    assert _resolved(mixed_tree, None, exact_matches=['Campus/B1/Fake1']) == ['devices/Campus/B1/Fake1']
+    assert _resolved(mixed_tree, '', exact_matches=['devices/Campus/B2/Meter/Watts']) == ['devices/Campus/B2/Meter/Watts']
+
+
+def test_resolve_query_pattern_and_exact_matches_intersect(mixed_tree):
+    assert _resolved(mixed_tree, 'Campus/-/Fake1/Temp', exact_matches=['Campus/B2/Fake1/Temp']) == [
+        'devices/Campus/B2/Fake1/Temp']
+    assert _resolved(mixed_tree, 'Campus/B9', exact_matches=['Campus/B2/Fake1/Temp']) == []   # the pattern matches nothing
